@@ -36,6 +36,7 @@ namespace Lively.Core.Wallpapers
         private readonly object hideSync = new object();
         private CancellationTokenSource pendingHideCts;
         private System.Timers.Timer hiddenWatchTimer;
+        private IntPtr coveringWindow = IntPtr.Zero;
 
         public event EventHandler Exited;
         public event EventHandler Loaded;
@@ -218,10 +219,23 @@ namespace Lively.Core.Wallpapers
         {
             try
             {
+                // Fast path: the window that covered the display last time still does,
+                // avoids enumerating and inspecting every top-level window on each poll.
+                if (!coveringWindow.Equals(IntPtr.Zero) &&
+                    NativeMethods.IsWindow(coveringWindow) &&
+                    WindowUtil.IsWindowCoveringTarget(coveringWindow, Screen.Bounds, 0.98))
+                {
+                    return true;
+                }
+
+                coveringWindow = IntPtr.Zero;
                 foreach (var hwnd in WindowUtil.GetVisibleTopLevelWindows())
                 {
                     if (WindowUtil.IsWindowCoveringTarget(hwnd, Screen.Bounds, 0.98))
+                    {
+                        coveringWindow = hwnd;
                         return true;
+                    }
                 }
             }
             catch { }
