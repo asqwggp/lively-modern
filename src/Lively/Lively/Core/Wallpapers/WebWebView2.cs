@@ -30,6 +30,7 @@ namespace Lively.Core.Wallpapers
         private int currentVolume = 0;
         private bool isInitialized;
         private bool isMuted;
+        private bool isPlaybackPaused;
 
         public event EventHandler Exited;
         public event EventHandler Loaded;
@@ -120,8 +121,11 @@ namespace Lively.Core.Wallpapers
 
         public void Pause()
         {
-            if (!IsContentReady)
+            // Playback rules are evaluated on a timer, only act on state change.
+            if (!IsContentReady || isPlaybackPaused)
                 return;
+
+            isPlaybackPaused = true;
 
             // Hide the window instead of freezing the rendering subprocess with a debugger:
             // Chromium stops rendering an invisible window on its own, while the window's
@@ -135,8 +139,10 @@ namespace Lively.Core.Wallpapers
 
         public void Play()
         {
-            if (!IsContentReady)
+            if (!IsContentReady || !isPlaybackPaused)
                 return;
+
+            isPlaybackPaused = false;
 
             SendMessage(new LivelyResumeCmd()); //"{\"Type\":8}"
 
