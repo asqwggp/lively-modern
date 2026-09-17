@@ -31,6 +31,7 @@ namespace Lively.Core.Wallpapers
         private bool isInitialized;
         private bool isMuted;
         private bool isPlaybackPaused;
+        private bool isWindowHidden;
 
         public event EventHandler Exited;
         public event EventHandler Loaded;
@@ -121,8 +122,26 @@ namespace Lively.Core.Wallpapers
 
         public void Pause()
         {
+            if (!IsContentReady)
+                return;
+
+            // Hiding is only safe while the display is fully covered, otherwise a
+            // still visible wallpaper would flash the desktop wallpaper behind it
+            // whenever coverage toggles (e.g. while dragging windows around).
+            if (!IsDisplayFullyCovered())
+            {
+                if (!isPlaybackPaused)
+                    return;
+
+                isPlaybackPaused = false;
+                SendMessage(new LivelyResumeCmd()); //"{\"Type\":8}"
+                ShowWallpaperWindow(true);
+                Logger.Info($"Wv2{uniqueId}: Resumed (display not covered).");
+                return;
+            }
+
             // Playback rules are evaluated on a timer, only act on state change.
-            if (!IsContentReady || isPlaybackPaused)
+            if (isPlaybackPaused)
                 return;
 
             isPlaybackPaused = true;
@@ -130,9 +149,7 @@ namespace Lively.Core.Wallpapers
             // Hide the window instead of freezing the rendering subprocess with a debugger:
             // Chromium stops rendering an invisible window on its own, while the window's
             // message loop keeps running so the desktop shell never blocks on it.
-            if (!Handle.Equals(IntPtr.Zero))
-                NativeMethods.ShowWindow(Handle, 0 /*SW_HIDE*/);
-
+            ShowWallpaperWindow(false);
             SendMessage(new LivelySuspendCmd()); //"{\"Type\":7}"
             Logger.Info($"Wv2{uniqueId}: Paused (window hidden).");
         }
@@ -146,9 +163,45 @@ namespace Lively.Core.Wallpapers
 
             SendMessage(new LivelyResumeCmd()); //"{\"Type\":8}"
 
-            if (!Handle.Equals(IntPtr.Zero))
-                NativeMethods.ShowWindow(Handle, 8 /*SW_SHOWNA*/);
+            ShowWallpaperWindow(true);
             Logger.Info($"Wv2{uniqueId}: Resumed (window shown).");
+        }
+
+        private bool IsDisplayFullyCovered()
+        {
+            try
+            {
+                foreach (var hwnd in WindowUtil.GetVisibleTopLevelWindows())
+                {
+                    if (WindowUtil.IsWindowCoveringTarget(hwnd, Screen.Bounds, 0.95))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void ShowWallpaperWindow(bool show)
+        {
+            if (Handle.Equals(IntPtr.Zero))
+                return;
+
+            if (show)
+            {
+                if (!isWindowHidden)
+                    return;
+
+                NativeMethods.ShowWindow(Handle, 8 /*SW_SHOWNA*/);
+                isWindowHidden = false;
+            }
+            else
+            {
+                if (isWindowHidden)
+                    return;
+
+                NativeMethods.ShowWindow(Handle, 0 /*SW_HIDE*/);
+                isWindowHidden = true;
+            }
         }
 
         private void SendMessage(string msg)
