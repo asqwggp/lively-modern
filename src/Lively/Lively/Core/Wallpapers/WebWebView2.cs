@@ -32,6 +32,10 @@ namespace Lively.Core.Wallpapers
         private bool isMuted;
         private bool isPlaybackPaused;
         private bool isWindowHidden;
+        private readonly object stdinLock = new object();
+        private readonly object hideSync = new object();
+        private CancellationTokenSource pendingHideCts;
+        private System.Timers.Timer hiddenWatchTimer;
 
         public event EventHandler Exited;
         public event EventHandler Loaded;
@@ -130,13 +134,7 @@ namespace Lively.Core.Wallpapers
             // whenever coverage toggles (e.g. while dragging windows around).
             if (!IsDisplayFullyCovered())
             {
-                if (!isPlaybackPaused)
-                    return;
-
-                isPlaybackPaused = false;
-                SendMessage(new LivelyResumeCmd()); //"{\"Type\":8}"
-                ShowWallpaperWindow(true);
-                Logger.Info($"Wv2{uniqueId}: Resumed (display not covered).");
+                ResumeInternal("Resumed (display not covered).");
                 return;
             }
 
@@ -145,26 +143,75 @@ namespace Lively.Core.Wallpapers
                 return;
 
             isPlaybackPaused = true;
-
-            // Hide the window instead of freezing the rendering subprocess with a debugger:
-            // Chromium stops rendering an invisible window on its own, while the window's
-            // message loop keeps running so the desktop shell never blocks on it.
-            ShowWallpaperWindow(false);
-            SendMessage(new LivelySuspendCmd()); //"{\"Type\":7}"
-            Logger.Info($"Wv2{uniqueId}: Paused (window hidden).");
+            ScheduleHide();
         }
 
         public void Play()
         {
-            if (!IsContentReady || !isPlaybackPaused)
+            if (!IsContentReady)
+                return;
+
+            ResumeInternal("Resumed (window shown).");
+        }
+
+        private void ResumeInternal(string reason)
+        {
+            CancelPendingHide();
+            StopHiddenWatch();
+
+            if (!isPlaybackPaused && !isWindowHidden)
                 return;
 
             isPlaybackPaused = false;
-
             SendMessage(new LivelyResumeCmd()); //"{\"Type\":8}"
-
             ShowWallpaperWindow(true);
-            Logger.Info($"Wv2{uniqueId}: Resumed (window shown).");
+            Logger.Info($"Wv2{uniqueId}: {reason}");
+        }
+
+        private async void ScheduleHide()
+        {
+            // Wait out any fullscreen/maximize transition animation so that the
+            // window is hidden only when the wallpaper is no longer visible.
+            var cts = new CancellationTokenSource();
+            lock (hideSync)
+            {
+                pendingHideCts?.Cancel();
+                pendingHideCts = cts;
+            }
+
+            try
+            {
+                await Task.Delay(500, cts.Token);
+
+                if (!IsContentReady || !isPlaybackPaused || isWindowHidden || !IsDisplayFullyCovered())
+                    return;
+
+                // Hide the window instead of freezing the rendering subprocess with a
+                // debugger: Chromium stops rendering an invisible window on its own,
+                // while the message loop keeps running so the shell never blocks on it.
+                ShowWallpaperWindow(false);
+                SendMessage(new LivelySuspendCmd()); //"{\"Type\":7}"
+                Logger.Info($"Wv2{uniqueId}: Paused (window hidden).");
+                StartHiddenWatch();
+            }
+            catch (TaskCanceledException) { }
+            finally
+            {
+                lock (hideSync)
+                {
+                    if (ReferenceEquals(pendingHideCts, cts))
+                        pendingHideCts = null;
+                }
+            }
+        }
+
+        private void CancelPendingHide()
+        {
+            lock (hideSync)
+            {
+                try { pendingHideCts?.Cancel(); } catch { }
+                pendingHideCts = null;
+            }
         }
 
         private bool IsDisplayFullyCovered()
@@ -173,12 +220,41 @@ namespace Lively.Core.Wallpapers
             {
                 foreach (var hwnd in WindowUtil.GetVisibleTopLevelWindows())
                 {
-                    if (WindowUtil.IsWindowCoveringTarget(hwnd, Screen.Bounds, 0.95))
+                    if (WindowUtil.IsWindowCoveringTarget(hwnd, Screen.Bounds, 0.98))
                         return true;
                 }
             }
             catch { }
             return false;
+        }
+
+        private void StartHiddenWatch()
+        {
+            if (hiddenWatchTimer is null)
+            {
+                hiddenWatchTimer = new System.Timers.Timer(80);
+                hiddenWatchTimer.Elapsed += HiddenWatchTimer_Elapsed;
+            }
+            hiddenWatchTimer.Start();
+        }
+
+        private void StopHiddenWatch()
+        {
+            hiddenWatchTimer?.Stop();
+        }
+
+        private void HiddenWatchTimer_Elapsed(object sender, System.Timers.ElapsedEventArgs e)
+        {
+            if (!isWindowHidden)
+            {
+                StopHiddenWatch();
+                return;
+            }
+
+            // The covering window was restored/minimized/moved: show immediately
+            // instead of waiting for the next playback timer tick.
+            if (IsContentReady && !IsDisplayFullyCovered())
+                ResumeInternal("Resumed (display not covered).");
         }
 
         private void ShowWallpaperWindow(bool show)
@@ -211,11 +287,14 @@ namespace Lively.Core.Wallpapers
 
             try
             {
-                // Setting process StandardInputEncoding to UTF8.
-                process?.StandardInput.WriteLine(msg);
-                // Or convert message to UTF8.
-                //byte[] bytes = Encoding.UTF8.GetBytes(msg);
-                //Proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                lock (stdinLock)
+                {
+                    // Setting process StandardInputEncoding to UTF8.
+                    process?.StandardInput.WriteLine(msg);
+                    // Or convert message to UTF8.
+                    //byte[] bytes = Encoding.UTF8.GetBytes(msg);
+                    //Proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                }
             }
             catch (Exception e)
             {
@@ -393,6 +472,9 @@ namespace Lively.Core.Wallpapers
         {
             if (IsExited)
                 return;
+
+            CancelPendingHide();
+            StopHiddenWatch();
 
             try
             {
