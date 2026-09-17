@@ -5,6 +5,7 @@
 > 原作者为 Dani John(rocksdanister)及贡献者;本仓库与上游无隶属关系、未获其背书。
 
 - 基于上游 **v2.2.1.0**(commit `6860a40`)修改,由 **asqw** 维护。
+- **下载安装**:[Releases](https://github.com/asqwrggp/lively-modern/releases) 提供修补版 `Lively.dll`(x64,要求已安装官方 v2.2.1.0):完全退出 Lively → 备份安装目录内的 `Lively.dll` → 用发布文件覆盖 → 启动。回滚:用备份覆盖回去。
 - 目标:稳定性修复、性能优化与现代化改进;分享给需要的人,无商业目的,不对下游附加任何限制。
 - 许可:**GPL-3.0**(与上游一致,完整许可证见 [LICENSE](LICENSE));修改版按同一许可证发布,完整对应源码即本仓库。
 - 改动记录详见 [CHANGES.md](CHANGES.md)。

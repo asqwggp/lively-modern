@@ -1,8 +1,8 @@
 # 改动记录(CHANGES)
 
-本仓库是 [Lively Wallpaper](https://github.com/rocksdanister/lively) 的非官方修改版,基于上游 **v2.2.1.0**(commit `6860a40`)。
+本仓库是 [Lively Wallpaper](https://github.com/rocksdanister/lively) 的非官方修改版,基于上游 **v2.2.1.0**(commit `6860a40`)。修补版 `Lively.dll`(x64)见 [Releases](https://github.com/asqwrggp/lively-modern/releases);安装:完全退出 Lively 后,用发布文件覆盖安装目录内的 `Lively.dll`(建议先备份原文件,回滚同理)。
 
-## 未发布(开发中)— 暂停机制重构
+## v2.2.1.1(2026-09-17)— 暂停机制重构
 
 ### 稳定性修复:暂停不再冻结进程
 - **Fix explorer hang on pause: hide wallpaper window instead of freezing the GPU subprocess**
