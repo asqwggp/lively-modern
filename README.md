@@ -1,4 +1,38 @@
 
+# Lively Modern(非官方修改版)
+
+> **Unofficial fork.** 本仓库是 [Lively Wallpaper](https://github.com/rocksdanister/lively) 的非官方修改版,
+> 原作者为 Dani John(rocksdanister)及贡献者;本仓库与上游无隶属关系、未获其背书。
+
+- 基于上游 **v2.2.1.0**(commit `6860a40`)修改,由 **asqw** 维护。
+- 目标:稳定性修复、性能优化与现代化改进;分享给需要的人,无商业目的,不对下游附加任何限制。
+- 许可:**GPL-3.0**(与上游一致,完整许可证见 [LICENSE](LICENSE));修改版按同一许可证发布,完整对应源码即本仓库。
+- 改动记录详见 [CHANGES.md](CHANGES.md)。
+
+## 当前修改内容(基于 v2.2.1.0)
+1. **修复资源管理器(explorer)挂死重启问题**
+   原实现用调试器(`DebugActiveProcess`)冻结 WebView2 的 GPU 子进程;该进程的窗口寄生在 Windows 桌面窗口树中,explorer 在切虚拟桌面 / Win+D / 重建桌面等操作时会对子窗口做同步消息,遇到被冻结的窗口即挂死,最终被 WER 强制关闭重启(黑屏、桌面重载,事件 1002 + AppHangXProcB1 "Waiting on: msedgewebview2.exe")。
+   现改为**隐藏窗口 + Chromium 自动停止渲染**:暂停期间不再改变任何进程的运行状态,窗口消息循环始终存活,shell 永远不会被卡住。
+2. **暂停行为更稳健、更省资源**
+   - 仅当屏幕被**真正全屏覆盖(≥98%)**时才隐藏窗口以节省 GPU/CPU;未覆盖桌面时的暂停为空操作,避免"静态壁纸闪现";
+   - 隐藏带 **500ms 防抖**,避开最大化/全屏过渡动画期间的可见切换;
+   - 隐藏期间以 **80ms 快轮询**(含覆盖窗口缓存快路径,开销≈微秒级)监控,窗口一缩回/最小化立即恢复显示;
+   - 全屏游戏等场景下,壁纸窗口隐藏后 Chromium 停止渲染 → GPU 占用 ≈ 0。
+
+## Changes / 改动记录
+见 [CHANGES.md](CHANGES.md)。提交信息使用英文;原始提交与版权署名均保留。
+
+## Disclaimer(免责声明)
+This is an unofficial build, provided "AS IS", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and noninfringement. Use at your own risk. This project is not affiliated with or endorsed by the original Lively Wallpaper project or its author. See GPL-3.0 §§15–16.
+
+## Upstream(上游)
+- 原项目:https://github.com/rocksdanister/lively
+- Lively is licensed under [GPL-v3](https://github.com/rocksdanister/lively/blob/core-separation/LICENSE).
+
+---
+
+> 以下为上游 README 原文(English, kept as-is):
+
 <p align="center">
   <img alt="Files Logo" src="resources/figma_promo_16x9.jpg" width="450" />
   <h2 align="center">Lively Wallpaper</h2>
