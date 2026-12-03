@@ -253,29 +253,51 @@ namespace Lively.Core
 
             // Should we verify the thread of new workerW and re-attach the hook?
             Logger.Error("WorkerW destroyed.");
-            if (isRaisedDesktopWithLayeredShellView && !isWorkerWParent)
+
+            // async void: an exception here would terminate the process instead of
+            // surfacing anywhere, and this is exactly the path that runs when the
+            // desktop shell is already unhealthy.
+            try
             {
-                SetupDesktopLayer();
-
-                var windowFlags = (int)(NativeMethods.SetWindowPosFlags.SWP_NOMOVE |
-                    NativeMethods.SetWindowPosFlags.SWP_NOSIZE |
-                    NativeMethods.SetWindowPosFlags.SWP_NOACTIVATE);
-
-                foreach (var item in wallpapers)
+                if (isRaisedDesktopWithLayeredShellView && !isWorkerWParent)
                 {
-                    NativeMethods.SetWindowPos(item.Handle,
-                        (int)shellDLL_DefView,
-                        0,
-                        0,
-                        0,
-                        0,
-                        windowFlags);
+                    SetupDesktopLayer();
+
+                    var windowFlags = (int)(NativeMethods.SetWindowPosFlags.SWP_NOMOVE |
+                        NativeMethods.SetWindowPosFlags.SWP_NOSIZE |
+                        NativeMethods.SetWindowPosFlags.SWP_NOACTIVATE);
+
+                    foreach (var item in wallpapers)
+                    {
+                        // Wallpaper windows are children of the old desktop shell and die
+                        // with it. Re-z-ordering a stale handle leaves the desktop black
+                        // until the next taskbar message, so rebuild the player instead.
+                        if (!NativeMethods.IsWindow(item.Handle) ||
+                            NativeMethods.GetAncestor(item.Handle, NativeMethods.GetAncestorFlags.GetParent) != progman)
+                        {
+                            Logger.Warn("Wallpaper window lost with the old desktop shell, rebuilding.");
+                            await ResetWallpaperAsync();
+                            return;
+                        }
+
+                        NativeMethods.SetWindowPos(item.Handle,
+                            (int)shellDLL_DefView,
+                            0,
+                            0,
+                            0,
+                            0,
+                            windowFlags);
+                    }
+                    EnsureWorkerWZOrder();
                 }
-                EnsureWorkerWZOrder();
+                else
+                {
+                    await ResetWallpaperAsync();
+                }
             }
-            else
+            catch (Exception ex)
             {
-                await ResetWallpaperAsync();
+                Logger.Error($"WorkerW restore failed: {ex}");
             }
         }
 
@@ -690,6 +712,11 @@ namespace Lively.Core
                     EnsureWorkerWZOrder();
                 }
             }
+            catch (Exception ex)
+            {
+                // async void: keep a monitor hot-plug from taking the whole app down.
+                Logger.Error($"Display change handling failed: {ex}");
+            }
             finally
             {
                 semaphoreSlimWallpaperLoadingLock.Release();
@@ -1100,28 +1127,36 @@ namespace Lively.Core
         private async void WndProc_TaskbarCreated(object sender, EventArgs e)
         {
             Logger.Info("WM_TASKBARCREATED: New taskbar created.");
-            int newExplorerPid = GetTaskbarExplorerPid();
-            if (prevExplorerPid != newExplorerPid)
+            // async void: this runs while explorer is already restarting, so a failure
+            // here must not take the app down with it.
+            try
             {
-                // Detect explorer crash because otherwise dpi change also sends WM_TASKBARCREATED.
-                Logger.Info($"Explorer crashed, pid mismatch: {prevExplorerPid} != {newExplorerPid}");
-                if ((DateTime.Now - prevExplorerCrashTime).TotalSeconds > userSettings.Settings.TaskbarCrashTimeOutDelay)
+                int newExplorerPid = GetTaskbarExplorerPid();
+                if (prevExplorerPid != newExplorerPid)
                 {
-                    await ResetWallpaperAsync();
+                    // Detect explorer crash because otherwise dpi change also sends WM_TASKBARCREATED.
+                    Logger.Info($"Explorer crashed, pid mismatch: {prevExplorerPid} != {newExplorerPid}");
+                    if ((DateTime.Now - prevExplorerCrashTime).TotalSeconds > userSettings.Settings.TaskbarCrashTimeOutDelay)
+                    {
+                        await ResetWallpaperAsync();
+                    }
+                    else
+                    {
+                        Logger.Warn("Explorer restarted multiple times in the last 30s.");
+                        _ = Task.Run(() => MessageBox.Show(Properties.Resources.DescExplorerCrash,
+                                $"{Properties.Resources.TitleAppName} - {Properties.Resources.TextError}",
+                                MessageBoxButton.OK, MessageBoxImage.Error));
+                        CloseAllWallpapers();
+                        await ResetWallpaperAsync();
+                    }
+                    prevExplorerCrashTime = DateTime.Now;
+                    prevExplorerPid = newExplorerPid;
                 }
-                else
-                {
-                    Logger.Warn("Explorer restarted multiple times in the last 30s.");
-                    _ = Task.Run(() => MessageBox.Show(Properties.Resources.DescExplorerCrash,
-                            $"{Properties.Resources.TitleAppName} - {Properties.Resources.TextError}",
-                            MessageBoxButton.OK, MessageBoxImage.Error));
-                    CloseAllWallpapers();
-                    await ResetWallpaperAsync();
-                }
-                prevExplorerCrashTime = DateTime.Now;
-                prevExplorerPid = newExplorerPid;
             }
-
+            catch (Exception ex)
+            {
+                Logger.Error($"Taskbar-created handling failed: {ex}");
+            }
         }
 
         private async void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
