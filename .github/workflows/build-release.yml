@@ -118,6 +118,7 @@ jobs:
           "PACKAGE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-Item -LiteralPath $package | Select-Object FullName,Length,LastWriteTime
           "SHA256=$hash"
+          exit 0
 
       - name: Publish GitHub release
         shell: pwsh
