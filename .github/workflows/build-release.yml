@@ -1,0 +1,154 @@
+name: Build and publish x64 release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v2.2.2-mod.1
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+
+    env:
+      DOTNET_NOLOGO: true
+      Configuration: Release
+      Platform: x64
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build main application
+        shell: pwsh
+        run: dotnet build src\Lively\Lively\Lively.csproj -c $env:Configuration -p:Platform=$env:Platform --nologo
+
+      - name: Build WinUI plugin
+        shell: pwsh
+        run: dotnet build src\Lively\Lively.UI.WinUI\Lively.UI.WinUI.csproj -c $env:Configuration -p:Platform=$env:Platform --nologo
+
+      - name: Build legacy plugins
+        shell: pwsh
+        run: |
+          $projects = @(
+              'Lively.Player.WebView2',
+              'Lively.Player.CefSharp',
+              'Lively.Player.Vlc',
+              'Lively.Player.Wmf',
+              'Lively.Utility.Watchdog',
+              'Lively.Utility.Screensaver'
+          )
+
+          foreach ($name in $projects) {
+              $project = "src\Lively\$name\$name.csproj"
+              $platform = if ($name -eq 'Lively.Player.Vlc') { 'AnyCPU' } else { 'x64' }
+              msbuild $project /restore /m /p:Configuration=Release "/p:Platform=$platform" /verbosity:minimal
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Build failed: $project"
+              }
+          }
+
+      - name: Assemble release package
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'release-package'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          $copies = @(
+              @('src\Lively\Lively\bin\x64\Release\net9.0-windows10.0.18362.0', $stage),
+              @('src\Lively\Lively.UI.WinUI\bin\x64\Release\net9.0-windows10.0.22621.0', (Join-Path $stage 'Plugins\UI')),
+              @('src\Lively\Lively.Player.WebView2\bin\x64\Release', (Join-Path $stage 'Plugins\WebView2')),
+              @('src\Lively\Lively.Player.CefSharp\bin\x64\Release', (Join-Path $stage 'Plugins\CefSharp')),
+              @('src\Lively\Lively.Player.Vlc\bin\Release', (Join-Path $stage 'Plugins\Vlc')),
+              @('src\Lively\Lively.Player.Wmf\bin\x64\Release', (Join-Path $stage 'Plugins\Wmf')),
+              @('src\Lively\Lively.Utility.Watchdog\bin\x64\Release', (Join-Path $stage 'Plugins\Watchdog')),
+              @('src\Lively\Lively.Utility.Screensaver\bin\x64\Release', (Join-Path $stage 'Plugins\Screensaver'))
+          )
+
+          foreach ($copy in $copies) {
+              if (!(Test-Path -LiteralPath $copy[0])) {
+                  throw "Build output missing: $($copy[0])"
+              }
+              New-Item -ItemType Directory -Force -Path $copy[1] | Out-Null
+              robocopy $copy[0] $copy[1] /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
+              if ($LASTEXITCODE -ge 8) {
+                  throw "Copy failed: $($copy[0])"
+              }
+          }
+
+          $required = @(
+              'Lively.exe',
+              'Lively.dll',
+              'Plugins\UI\Lively.UI.WinUI.exe',
+              'Plugins\WebView2\Lively.Player.WebView2.exe',
+              'Plugins\CefSharp\Lively.Player.CefSharp.exe',
+              'Plugins\Vlc\Lively.Player.Vlc.exe',
+              'Plugins\Wmf\Lively.Player.Wmf.exe',
+              'Plugins\Watchdog\Lively.Watchdog.exe',
+              'Plugins\Screensaver\Lively.Utility.Screensaver.exe'
+          )
+          foreach ($relative in $required) {
+              if (!(Test-Path -LiteralPath (Join-Path $stage $relative))) {
+                  throw "Required package file missing: $relative"
+              }
+          }
+
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $package = Join-Path $env:GITHUB_WORKSPACE "lively-modern-$tag-x64.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $package -CompressionLevel Optimal -Force
+          $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+          "PACKAGE=$package" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PACKAGE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-Item -LiteralPath $package | Select-Object FullName,Length,LastWriteTime
+          "SHA256=$hash"
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = $env:RELEASE_TAG
+          $notes = @"
+          ## Lively Modern $tag
+
+          基于上游 `core-separation` 基线的 x64 完整构建包。
+
+          - 修复 Explorer 重启后的桌面壁纸恢复问题，并加固异步恢复事件的异常处理。
+          - 改进多窗口桌面覆盖率计算。
+          - 包含主程序、WinUI 界面和全部播放器/工具插件。
+
+          安装时请完整解压并覆盖到 Lively 安装目录，不要只替换 `Lively.dll`。
+
+          SHA-256: $env:PACKAGE_SHA256
+          "@
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
+
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -ne 0) {
+              gh release create $tag --repo $repo --target $env:GITHUB_SHA --title "Lively Modern $tag" --draft
+              if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
+          }
+
+          gh release upload $tag $env:PACKAGE --repo $repo --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
+          gh release edit $tag --repo $repo --draft=false --latest --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
