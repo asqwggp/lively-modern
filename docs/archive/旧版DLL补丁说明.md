@@ -1,3 +1,5 @@
+> 历史说明：本文仅对应 v2.2.1.0 单 DLL 补丁阶段，当前分支已改用完整构建包。请按 [当前构建指南](../build.md) 操作。
+
 # Lively 崩溃修复版（lively-modern）
 
 上游 [lively-community/lively](https://github.com/lively-community/lively) `core-separation` 分支的跟踪克隆，附带针对 **explorer 重启后桌面黑屏** 的修复。
@@ -104,12 +106,12 @@ dotnet build src\Lively\Lively.sln -c Release -p:Platform=x64
 ## 状态
 
 - 上游跟踪：`core-separation` @ `bbffe033`
-- 本机部署：**暂未切换**，仍使用 v2.2.1.0 + 0008 补丁的单 `Lively.dll`
-- 待办：完整构建验证 → 本机试运行 → 确认后推送 GitHub
+- 本节记录旧版 DLL 补丁文档编写时的状态；当前本机已切换到完整构建版本，安装目录为 `D:\应用程序\Lively Wallpaper`。
+- 当前构建与部署流程见[构建指南](../build.md)。
 
 ---
 
 ## 相关文档
 
-- `docs/Lively审查报告.md` —— 代码质量与同类项目横向对比
-- `docs/LuminWallpaper-审查报告.md` —— 另一个动态壁纸 SDK 的审查（独立项目，与本仓库无关）
+- `../reviews/Lively审查报告.md` —— 代码质量与同类项目横向对比
+- `../reviews/LuminWallpaper审查报告.md` —— 另一个动态壁纸 SDK 的审查（独立项目，与本仓库无关）

@@ -55,6 +55,11 @@ namespace Lively.Core
         public event EventHandler WallpaperChanged;
         public event EventHandler WallpaperReset;
 
+        private static void LogAsyncEventFailure(string eventName, Exception exception)
+        {
+            Logger.Error($"{eventName} failed: {exception}");
+        }
+
         // Screensaver
         private readonly Timer screensaverIdleTimer = new();
         private readonly uint screensaverIdleCheckTime = 30000;
@@ -297,7 +302,7 @@ namespace Lively.Core
             }
             catch (Exception ex)
             {
-                Logger.Error($"WorkerW restore failed: {ex}");
+                LogAsyncEventFailure(nameof(WorkerWHook_EventReceived), ex);
             }
         }
 
@@ -451,7 +456,20 @@ namespace Lively.Core
 
         private async void Wallpaper_Loaded(object sender, EventArgs e)
         {
-            await SetDesktopPictureOrLockscreen(sender as IWallpaper);
+            if (sender is not IWallpaper wallpaper)
+            {
+                Logger.Warn("Wallpaper loaded event did not include a wallpaper instance.");
+                return;
+            }
+
+            try
+            {
+                await SetDesktopPictureOrLockscreen(wallpaper);
+            }
+            catch (Exception ex)
+            {
+                LogAsyncEventFailure(nameof(Wallpaper_Loaded), ex);
+            }
         }
 
         private void Wallpaper_Exited(object sender, EventArgs e)
@@ -490,38 +508,28 @@ namespace Lively.Core
                     //set desktop picture wallpaper..
                     if (userSettings.Settings.DesktopAutoWallpaper)
                     {
-                        if (true)//displayManager.IsMultiScreen())
+                        // Use the desktop wallpaper API for both single- and multi-screen layouts.
+                        // It preserves the transition and supports the configured span position.
+                        var desktop = (IDesktopWallpaper)new DesktopWallpaperClass();
+                        DesktopWallpaperPosition scaler = DesktopWallpaperPosition.Fill;
+                        switch (userSettings.Settings.WallpaperScaling)
                         {
-                            //Has transition animation..
-                            var desktop = (IDesktopWallpaper)new DesktopWallpaperClass();
-                            DesktopWallpaperPosition scaler = DesktopWallpaperPosition.Fill;
-                            switch (userSettings.Settings.WallpaperScaling)
-                            {
-                                case WallpaperScaler.none:
-                                    scaler = DesktopWallpaperPosition.Center;
-                                    break;
-                                case WallpaperScaler.fill:
-                                    scaler = DesktopWallpaperPosition.Stretch;
-                                    break;
-                                case WallpaperScaler.uniform:
-                                    scaler = DesktopWallpaperPosition.Fit;
-                                    break;
-                                case WallpaperScaler.uniformFill:
-                                    //not exaclty the same, lively's uniform fill pivot is topleft whereas for windows its center.
-                                    scaler = DesktopWallpaperPosition.Fill;
-                                    break;
-                            }
-                            desktop.SetPosition(userSettings.Settings.WallpaperArrangement == WallpaperArrangement.span ? DesktopWallpaperPosition.Span : scaler);
-                            desktop.SetWallpaper(userSettings.Settings.WallpaperArrangement == WallpaperArrangement.span ? null : wallpaper.Screen.DeviceId, imgPath);
+                            case WallpaperScaler.none:
+                                scaler = DesktopWallpaperPosition.Center;
+                                break;
+                            case WallpaperScaler.fill:
+                                scaler = DesktopWallpaperPosition.Stretch;
+                                break;
+                            case WallpaperScaler.uniform:
+                                scaler = DesktopWallpaperPosition.Fit;
+                                break;
+                            case WallpaperScaler.uniformFill:
+                                // Not exactly the same: Lively's pivot is top-left; Windows centers it.
+                                scaler = DesktopWallpaperPosition.Fill;
+                                break;
                         }
-                        else
-                        {
-                            //No transition animation..
-                            _ = NativeMethods.SystemParametersInfo(NativeMethods.SPI_SETDESKWALLPAPER,
-                                0,
-                                imgPath,
-                                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDWININICHANGE);
-                        }
+                        desktop.SetPosition(userSettings.Settings.WallpaperArrangement == WallpaperArrangement.span ? DesktopWallpaperPosition.Span : scaler);
+                        desktop.SetWallpaper(userSettings.Settings.WallpaperArrangement == WallpaperArrangement.span ? null : wallpaper.Screen.DeviceId, imgPath);
                     }
                 }
                 catch (Exception ie2)
@@ -700,9 +708,12 @@ namespace Lively.Core
             // SetWallpaperAsync() is called here but not awaited so should be fine.
             // Only possible case of deadlock is if both methods gets executed simulataneously which is unlikely.
             // If required add a timeout to WaitAsync() for all the semaphore calls.
-            await semaphoreSlimWallpaperLoadingLock.WaitAsync();
+            bool lockAcquired = false;
             try
             {
+                await semaphoreSlimWallpaperLoadingLock.WaitAsync();
+                lockAcquired = true;
+
                 using (playback.DeferPlayback())
                 {
                     Logger.Info("Display settings changed, screen(s):");
@@ -715,11 +726,12 @@ namespace Lively.Core
             catch (Exception ex)
             {
                 // async void: keep a monitor hot-plug from taking the whole app down.
-                Logger.Error($"Display change handling failed: {ex}");
+                LogAsyncEventFailure(nameof(DisplaySettingsChanged_Hwnd), ex);
             }
             finally
             {
-                semaphoreSlimWallpaperLoadingLock.Release();
+                if (lockAcquired)
+                    semaphoreSlimWallpaperLoadingLock.Release();
             }
         }
 
@@ -926,7 +938,7 @@ namespace Lively.Core
                     if (wallpaperLayout.Count != 0)
                     {
                         var libraryItem = wallpaperLibraryFactory.CreateFromDirectory(wallpaperLayout[0].LivelyInfoPath);
-                        SetWallpaperAsync(libraryItem, displayManager.PrimaryDisplayMonitor);
+                        _ = SetWallpaperAsync(libraryItem, displayManager.PrimaryDisplayMonitor);
                     }
                 }
                 else if (userSettings.Settings.WallpaperArrangement == WallpaperArrangement.per)
@@ -1155,37 +1167,44 @@ namespace Lively.Core
             }
             catch (Exception ex)
             {
-                Logger.Error($"Taskbar-created handling failed: {ex}");
+                LogAsyncEventFailure(nameof(WndProc_TaskbarCreated), ex);
             }
         }
 
         private async void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
         {
-            if (e.Reason == SessionSwitchReason.SessionUnlock)
+            try
             {
-                if (userSettings.Settings.IsRestartAfterLockscreen)
+                if (e.Reason == SessionSwitchReason.SessionUnlock)
                 {
-                    Logger.Info("Desktop unlocked, resetting wallpaper service.");
-                    await ResetWallpaperAsync();
-                }
-                else
-                {
-                    //Issue: https://github.com/rocksdanister/lively/issues/802
-                    if (!(DesktopWorkerW == IntPtr.Zero || NativeMethods.IsWindow(DesktopWorkerW)))
+                    if (userSettings.Settings.IsRestartAfterLockscreen)
                     {
-                        Logger.Info("WorkerW invalid after unlock, resetting..");
+                        Logger.Info("Desktop unlocked, resetting wallpaper service.");
                         await ResetWallpaperAsync();
                     }
                     else
                     {
-                        await Task.Delay(1000);
-                        if (Wallpapers.Any(x => x.IsExited))
+                        // Issue: https://github.com/rocksdanister/lively/issues/802
+                        if (!(DesktopWorkerW == IntPtr.Zero || NativeMethods.IsWindow(DesktopWorkerW)))
                         {
-                            Logger.Info("Wallpaper crashed after unlock, resetting..");
+                            Logger.Info("WorkerW invalid after unlock, resetting..");
                             await ResetWallpaperAsync();
+                        }
+                        else
+                        {
+                            await Task.Delay(1000);
+                            if (Wallpapers.Any(x => x.IsExited))
+                            {
+                                Logger.Info("Wallpaper crashed after unlock, resetting..");
+                                await ResetWallpaperAsync();
+                            }
                         }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                LogAsyncEventFailure(nameof(SystemEvents_SessionSwitch), ex);
             }
         }
 

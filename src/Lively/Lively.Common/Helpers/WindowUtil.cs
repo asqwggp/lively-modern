@@ -19,48 +19,82 @@ namespace Lively.Common.Helpers
             if (topLevelWindows is null || topLevelWindows.Count == 0)
                 return false;
 
-            if (topLevelWindows.Exists(NativeMethods.IsZoomed))
-                return true;
-
-            int width = screenBounds.Width;
-            int height = screenBounds.Height;
-            int cols = (int)Math.Ceiling(width / (double)tileSize);
-            int rows = (int)Math.Ceiling(height / (double)tileSize);
-            int totalTiles = rows * cols;
-            int coveredCount = 0;
-            var covered = new bool[rows, cols];
+            // Keep the parameters for API compatibility. Tile occupancy can mark
+            // a mostly-empty tile as covered, and IsZoomed is not proof that the
+            // wallpaper area is covered (for example, maximized windows leave
+            // work-area margins visible). Use the exact union of window rectangles.
+            _ = tileSize;
+            _ = threshold;
+            var clippedRects = new List<Rectangle>();
 
             foreach (var hwnd in topLevelWindows)
             {
                 if (NativeMethods.GetWindowRect(hwnd, out var rect) == 0 || IsEmpty(rect))
                     continue;
 
-                if (IsWindowCoveringTarget(rect, screenBounds, 0.95))
-                    return true;
-
-                // Find overlapping tile indices
-                int xStart = Math.Max(0, (rect.Left - screenBounds.Left) / tileSize);
-                int xEnd = Math.Min(cols - 1, (rect.Right - screenBounds.Left - 1) / tileSize);
-                int yStart = Math.Max(0, (rect.Top - screenBounds.Top) / tileSize);
-                int yEnd = Math.Min(rows - 1, (rect.Bottom - screenBounds.Top - 1) / tileSize);
-
-                for (int y = yStart; y <= yEnd; y++)
-                {
-                    for (int x = xStart; x <= xEnd; x++)
-                    {
-                        if (!covered[y, x])
-                        {
-                            covered[y, x] = true;
-                            coveredCount++;
-
-                            if ((double)(totalTiles - coveredCount) / totalTiles <= threshold)
-                                return true;
-                        }
-                    }
-                }
+                var clipped = Rectangle.Intersect(ToRectangle(rect), screenBounds);
+                if (clipped.Width > 0 && clipped.Height > 0)
+                    clippedRects.Add(clipped);
             }
 
-            return false;
+            if (clippedRects.Count == 0 || screenBounds.Width <= 0 || screenBounds.Height <= 0)
+                return false;
+
+            var yEdges = new List<int> { screenBounds.Top, screenBounds.Bottom };
+            foreach (var rect in clippedRects)
+            {
+                yEdges.Add(rect.Top);
+                yEdges.Add(rect.Bottom);
+            }
+            yEdges.Sort();
+
+            long coveredArea = 0;
+            for (int i = 1; i < yEdges.Count; i++)
+            {
+                int bandTop = yEdges[i - 1];
+                int bandBottom = yEdges[i];
+                if (bandBottom <= bandTop)
+                    continue;
+
+                var intervals = new List<(int Left, int Right)>();
+                foreach (var rect in clippedRects)
+                {
+                    if (rect.Top <= bandTop && rect.Bottom >= bandBottom)
+                        intervals.Add((rect.Left, rect.Right));
+                }
+                intervals.Sort((a, b) => a.Left.CompareTo(b.Left));
+
+                int coveredWidth = 0;
+                int intervalLeft = 0;
+                int intervalRight = 0;
+                bool hasInterval = false;
+                foreach (var interval in intervals)
+                {
+                    if (!hasInterval)
+                    {
+                        intervalLeft = interval.Left;
+                        intervalRight = interval.Right;
+                        hasInterval = true;
+                    }
+                    else if (interval.Left <= intervalRight)
+                    {
+                        intervalRight = Math.Max(intervalRight, interval.Right);
+                    }
+                    else
+                    {
+                        coveredWidth += intervalRight - intervalLeft;
+                        intervalLeft = interval.Left;
+                        intervalRight = interval.Right;
+                    }
+                }
+                if (hasInterval)
+                    coveredWidth += intervalRight - intervalLeft;
+
+                coveredArea += (long)coveredWidth * (bandBottom - bandTop);
+            }
+
+            long screenArea = (long)screenBounds.Width * screenBounds.Height;
+            return coveredArea >= screenArea;
         }
 
         public static bool IsDisplayCoveredByAnyWindow(List<IntPtr> topLevelWindows, Rectangle screenBounds, double threshold = 0.95)

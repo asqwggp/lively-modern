@@ -12,6 +12,14 @@
 - **恢复路径异常隔离**:`WorkerWHook_EventReceived`、`WndProc_TaskbarCreated`、`DisplaySettingsChanged_Hwnd`
   三处 `async void` 恢复入口加 try/catch,避免异常直接终止进程。
 
+## 2026-12-21 — 加固异步恢复事件
+
+- `Wallpaper_Loaded` 校验事件发送者并捕获异步异常,避免壁纸加载后的桌面设置操作异常逃出事件边界。
+- `SystemEvents_SessionSwitch` 捕获解锁恢复中的异常,并按事件名统一记录恢复入口错误。
+- 显示器变更处理把信号量获取纳入异常边界,只有成功获取后才释放,避免等待或释放异常破坏事件线程。
+- 移除桌面壁纸设置中的恒真分支和不可达代码,并显式标记启动恢复中的非等待调用。
+- `WindowUtil.IsDisplayCoveredByWindowGrid` 改用窗口矩形的精确并集计算覆盖率，避免网格近似把未覆盖区域误判为已覆盖。
+
 ### 移除(上游已自行实现,不再需要)
 
 | 原补丁 | 原内容 | 移除原因 |
@@ -45,40 +53,3 @@
   DirectComposition 表面失效并留下黑色层。
 
 ---
-
-## 构建说明(2026-12-03)
-
-完整解决方案需要两套工具链,原因是上游混用了 SDK 风格项目与 .NET Framework 旧式 csproj:
-
-| 项目类型 | 项目 | 构建方式 |
-|---|---|---|
-| SDK 风格(net9.0 / netstandard2.0) | 主程序、Common、Models、Grpc、UI、ML 等 11 个 | `dotnet build` |
-| 旧式 csproj(net472) | WebView2、CefSharp、Vlc、Wmf、Watchdog、Screensaver | VS 的 `MSBuild.exe` |
-
-### 环境要求
-
-- .NET SDK 10(目标框架 `net9.0-windows10.0.18362.0`)
-- .NET Framework 4.7.2 目标包(`Reference Assemblies\...\.NETFramework\v4.7.2`)
-- VS BuildTools 的 MSBuild
-
-### 两处构建适配
-
-1. **Vlc / CefSharp 的资源编译**:两者的 `Form1.resx` 含非字符串资源,ResGen 会报
-   `MSB3822`/`MSB3823`。已在 csproj 中启用 `GenerateResourceUsePreserializedResources`
-   并引用 `System.Resources.Extensions`。
-2. **VS MSBuild 缺少 dotnet SDK 解析器**:`Microsoft.NET.Sdk.ImportWorkloads.props` 无条件导入
-   `Microsoft.NET.SDK.WorkloadAutoImportPropsLocator`,该定位器仅由 dotnet CLI 在运行时提供。
-   构建时用 `MSBuildSDKsPath` 指向一份移除了该导入的 SDK 副本即可。
-
-### 产物
-
-`dist/` 目录为可部署形态,与安装目录结构一致:
-
-```
-Lively.exe + 主程序 dll + Assets/ + 语言目录
-Plugins/
-  UI/  WebView2/  CefSharp/  Vlc/  Wmf/  Watchdog/  Screensaver/
-```
-
-打包后约 359 MB(已剔除 `runtimes/` 下 android / ios / linux / osx 等无关平台二进制,原始 1495 MB)。
-
